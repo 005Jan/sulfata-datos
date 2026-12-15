@@ -30,6 +30,7 @@ jobs:
       - name: Leer las páginas
         env:
           GH_TOKEN: ${{ github.token }}
+          BOLETINES_DEPURAR: ${{ github.event_name == 'push' && '1' || '' }}
         shell: bash
         run: |
           URL="https://github.com/${{ github.repository }}/releases/download/boletines/boletines.json"

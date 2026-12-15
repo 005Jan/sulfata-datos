@@ -333,6 +333,15 @@ async function leerFuente(
     try {
       const r = await bajar(pagina);
       const lista = r.cuerpo ? boletinesDe(f, r.cuerpo, pagina, a) : [];
+      // Para arreglar una fuente que ha cambiado: BOLETINES_DEPURAR=1 enseña lo que se ha leído.
+      if (process.env.BOLETINES_DEPURAR) {
+        for (const b of lista.slice(0, 5)) console.log(`  ✓ ${b.titulo} | ${b.url}`);
+        if (!lista.length) {
+          for (const e of enlaces(r.cuerpo, pagina).slice(0, 120)) {
+            console.log(`  · ${e.texto.slice(0, 80)} | ${e.url}`);
+          }
+        }
+      }
       if (lista.length) return { lista, pagina };
       console.log(`${f.nombre}: sin boletines en ${pagina} (HTTP ${r.estado})`);
     } catch (e) {
