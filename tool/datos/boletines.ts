@@ -3,7 +3,9 @@
 // se vieron). No lee los PDF: la app enseña el título y abre el boletín en su web.
 // Solo se leen páginas que su robots.txt permite (Extremadura y la C. Valenciana no lo permiten).
 // Castilla-La Mancha no da los enlaces a un lector sin navegador y La Rioja los protege con una
-// comprobación anti-robots (15-12-2026): no están.
+// comprobación anti-robots (15-12-2026): no están. Bizkaia carga la lista con JavaScript, y
+// Navarra, Murcia, Madrid, Asturias, Cantabria, Canarias y Castilla y León no tienen una página
+// de boletines que se haya encontrado.
 // Uso: node tool/datos/boletines.ts <salida.json> [boletines anteriores.json]
 import fs from 'node:fs';
 
@@ -45,9 +47,11 @@ const MESES = [
   'diciembre',
 ];
 
-/** «… del día 20 de octubre de 2026 …» → «2026-10-20»; «… Noviembre-diciembre 2026» → «2026-11-00». */
+/** «… del día 20 de octubre de 2026 …» o «… do 13/11/2026 …» → «2026-10-20»; «… Noviembre-diciembre 2026» → «2026-11-00». */
 export function fechaEnTitulo(titulo: string): string {
   const t = titulo.toLowerCase();
+  const num = /\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/.exec(t);
+  if (num) return `${num[3]}-${num[2].padStart(2, '0')}-${num[1].padStart(2, '0')}`;
   const dia = /(\d{1,2}) de ([a-z]+) de (\d{4})/.exec(t);
   if (dia && MESES.includes(dia[2])) {
     return `${dia[3]}-${String(MESES.indexOf(dia[2]) + 1).padStart(2, '0')}-${dia[1].padStart(2, '0')}`;
@@ -108,6 +112,20 @@ export const FUENTES: Fuente[] = [
     // El butlletí mensual y l'avís de cada estació (alguns es tornen a publicar amb el mateix enllaç).
     enlace: (url, texto) => /ruralcat\.gencat\.cat\/documents\//.test(url) && texto.length >= 4,
     titulo: (t) => (/butllet[ií]/i.test(t) ? t : `Estació d’avisos: ${t}`),
+  },
+  {
+    ccaa: 'GA',
+    nombre: 'Galicia',
+    organismo: 'Xunta de Galicia, Consellería do Medio Rural (Sanidade Forestal)',
+    licencia: null,
+    pagina: () =>
+      'https://ovmediorural.xunta.gal/es/servicios/publicaciones-electronicas-periodicas',
+    // Los avisos de sanidad forestal (castaño, pino, eucalipto…) del año; los de años pasados
+    // están en otra carpeta (ficheiros_aviso_sanidade_forestal) y no se cogen.
+    enlace: (url, texto) =>
+      /\/boletins-sanidade-forestal\/[^/]+\.pdf$/i.test(url) &&
+      /^(Aviso|Notificaci[oó]n) d[eo]l? \d/i.test(texto),
+    orden: fechaEnTitulo,
   },
 ];
 
