@@ -1,0 +1,43 @@
+name: Boletines de avisos (cada día)
+
+# Bloque 3 de D90 (fase A): mira las páginas de boletines de avisos fitosanitarios de cada
+# comunidad y publica boletines.json en la Release «boletines» (no es la última Release: la app
+# baja la base de «latest» y esta no debe quitarle el sitio). La app baja ese fichero.
+on:
+  schedule:
+    - cron: '30 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: boletines
+
+jobs:
+  boletines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Leer las páginas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          URL="https://github.com/${{ github.repository }}/releases/download/boletines/boletines.json"
+          curl -fsSL -o anteriores.json "$URL" || echo "Sin boletines anteriores"
+          node tool/datos/boletines.ts boletines.json anteriores.json
+
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view boletines >/dev/null 2>&1; then
+            gh release create boletines --prerelease --latest=false --title "Boletines de avisos" \
+              --notes "Enlaces a los boletines oficiales de avisos fitosanitarios de varias comunidades autónomas, comprobados cada día. Solo títulos y enlaces; cada boletín es de quien lo publica. No afiliado a ninguna administración."
+          fi
+          gh release upload boletines boletines.json --clobber

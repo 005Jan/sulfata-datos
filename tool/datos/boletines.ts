@@ -1,0 +1,385 @@
+// Boletines oficiales de avisos fitosanitarios (bloque 3 de D90, fase A): cada día mira la página
+// donde cada comunidad lista sus boletines y apunta los enlaces nuevos (título, enlace y día en que
+// se vieron). No lee los PDF: la app enseña el título y abre el boletín en su web.
+// Solo se leen páginas que su robots.txt permite (Extremadura y la C. Valenciana no lo permiten).
+// Uso: node tool/datos/boletines.ts <salida.json> [boletines anteriores.json]
+import fs from 'node:fs';
+
+/** Boletines que se guardan de cada comunidad. */
+export const POR_COMUNIDAD = 15;
+
+export const AGENTE = 'SulfataBot/1.0 (+https://005jan.github.io/sulfata-legal/)';
+
+export type Fuente = {
+  /** Código de la comunidad (el de la app). */
+  ccaa: string;
+  nombre: string;
+  /** Quién lo publica, para citarlo. */
+  organismo: string;
+  licencia: string | null;
+  /** Página con la lista; con el año, si cambia cada año (se prueba también el anterior). */
+  pagina: (ano: number) => string;
+  porAno?: boolean;
+  /** El enlace es un boletín si su dirección y su texto cumplen esto. */
+  enlace: (url: string, texto: string) => boolean;
+  /** Título limpio a partir del texto del enlace. */
+  titulo?: (texto: string, ano: number) => string;
+};
+
+const sinTamano = (t: string) =>
+  t
+    .replace(/\s*\((?:PDF|pdf)[^)]*\)\s*$/, '')
+    .replace(/\.pdf\s+[\d.,]+\s*[KM]B$/i, '')
+    .trim();
+
+export const FUENTES: Fuente[] = [
+  {
+    ccaa: 'AN',
+    nombre: 'Andalucía',
+    organismo: 'Junta de Andalucía (RAIF)',
+    licencia: 'CC BY 4.0',
+    pagina: () => 'https://www.juntadeandalucia.es/agriculturapescaaguaydesarrollorural/raif/',
+    // Las entradas de «Actualidad fitosanitaria»: títulos largos, sin el informe meteorológico.
+    enlace: (url, texto) =>
+      /\/raif\/[a-z0-9-]{20,}\/$/.test(url) &&
+      texto.length >= 30 &&
+      !/meteorol[oó]gico/i.test(texto),
+  },
+  {
+    ccaa: 'AR',
+    nombre: 'Aragón',
+    organismo: 'Gobierno de Aragón, Centro de Sanidad y Certificación Vegetal',
+    licencia: 'CC BY 4.0',
+    pagina: () => 'https://www.aragon.es/-/boletin-fitosanitario-de-avisos-e-informaciones',
+    enlace: (_url, texto) => /^(Bolet[ií]n n[uú]mero|Aviso)\s+\d+/i.test(texto),
+    titulo: sinTamano,
+  },
+  {
+    ccaa: 'IB',
+    nombre: 'Illes Balears',
+    organismo: 'Govern de les Illes Balears, Servei d’Agricultura (Sanitat Vegetal)',
+    licencia: null,
+    pagina: (ano) => `https://www.caib.es/sites/sanitatvegetal/ca/l/novetats_i_avisos/${ano}/`,
+    porAno: true,
+    enlace: (url, texto) =>
+      /\/sites\/sanitatvegetal\/ca\/n\/[^/]+\/?$/.test(url) && texto.length >= 15,
+  },
+  {
+    ccaa: 'CM',
+    nombre: 'Castilla-La Mancha',
+    organismo: 'Junta de Comunidades de Castilla-La Mancha',
+    licencia: null,
+    pagina: () =>
+      'https://agricultura.castillalamancha.es/actuaciones/boletin-fitosanitario-de-avisos',
+    enlace: (url) => /\/sites\/default\/files\/.*bolet.*\.pdf$/i.test(decodeURIComponent(url)),
+    titulo: (t) => sinTamano(t).replace(/^BOLETIN/i, 'Boletín'),
+  },
+  {
+    ccaa: 'RI',
+    nombre: 'La Rioja',
+    organismo: 'Gobierno de La Rioja',
+    licencia: null,
+    pagina: (ano) =>
+      `https://www.larioja.org/agricultura/es/publicaciones/boletin-avisos-fitosanitarios-${ano}`,
+    porAno: true,
+    enlace: (url, texto) => /images\?idMmedia=\d+/.test(url) && /^n[º°o]\s*\d+/i.test(texto),
+    titulo: (t, ano) => `Boletín ${t.replace(/\s+/g, ' ')} de ${ano}`,
+  },
+];
+
+export type Boletin = { ccaa: string; titulo: string; url: string; visto: string };
+
+export type EstadoFuente = {
+  ccaa: string;
+  nombre: string;
+  organismo: string;
+  licencia: string | null;
+  pagina: string;
+  /** Se leyó bien la última vez (con algún boletín). */
+  ok: boolean;
+  /** Último día en que se leyó bien. */
+  comprobado: string | null;
+};
+
+export type Archivo = {
+  version: 1;
+  generado: string;
+  fuentes: EstadoFuente[];
+  boletines: Boletin[];
+};
+
+// ── Leer enlaces de una página ──
+
+const ENTIDADES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  aacute: 'á',
+  eacute: 'é',
+  iacute: 'í',
+  oacute: 'ó',
+  uacute: 'ú',
+  Aacute: 'Á',
+  Eacute: 'É',
+  Iacute: 'Í',
+  Oacute: 'Ó',
+  Uacute: 'Ú',
+  ntilde: 'ñ',
+  Ntilde: 'Ñ',
+  uuml: 'ü',
+  agrave: 'à',
+  egrave: 'è',
+  ograve: 'ò',
+  ccedil: 'ç',
+  middot: '·',
+  ordm: 'º',
+  ordf: 'ª',
+  rsquo: '’',
+  lsquo: '‘',
+  ldquo: '“',
+  rdquo: '”',
+  ndash: '–',
+  mdash: '—',
+};
+
+export function texto(html: string): string {
+  return html
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&([a-z]+);/gi, (m, n) => ENTIDADES[n] ?? m)
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Enlaces de la página en su orden (el más nuevo arriba en todas las fuentes), sin repetir. */
+export function enlaces(html: string, base: string): { url: string; texto: string }[] {
+  const vistos = new Set<string>();
+  const lista: { url: string; texto: string }[] = [];
+  for (const m of html.matchAll(/<a\b[^>]*?\bhref\s*=\s*(["'])(.*?)\1[^>]*>([\s\S]*?)<\/a>/gi)) {
+    const href = texto(m[2]);
+    if (!href || href.startsWith('#') || /^(mailto|javascript|tel):/i.test(href)) continue;
+    let url: string;
+    try {
+      url = new URL(href, base).href;
+    } catch {
+      continue;
+    }
+    if (vistos.has(url)) continue;
+    vistos.add(url);
+    lista.push({ url, texto: texto(m[3]) });
+  }
+  return lista;
+}
+
+export function boletinesDe(
+  fuente: Fuente,
+  html: string,
+  base: string,
+  ano: number,
+): { titulo: string; url: string }[] {
+  return enlaces(html, base)
+    .filter((e) => fuente.enlace(e.url, e.texto))
+    .map((e) => ({ url: e.url, titulo: fuente.titulo ? fuente.titulo(e.texto, ano) : e.texto }))
+    .filter((b) => b.titulo);
+}
+
+// ── robots.txt ──
+
+/** ¿Deja robots.txt leer esa ruta? Grupo de nuestro agente o, si no hay, el de «*». */
+export function permitido(robots: string, ruta: string, agente = 'SulfataBot'): boolean {
+  type Grupo = { agentes: string[]; reglas: { permitir: boolean; patron: string }[] };
+  const grupos: Grupo[] = [];
+  let actual: Grupo | null = null;
+  let leyendoAgentes = false;
+  for (const linea of robots.split(/\r?\n/)) {
+    const l = linea.replace(/#.*/, '').trim();
+    const m = /^([a-z-]+)\s*:\s*(.*)$/i.exec(l);
+    if (!m) continue;
+    const campo = m[1].toLowerCase();
+    const valor = m[2].trim();
+    if (campo === 'user-agent') {
+      if (!leyendoAgentes || !actual) {
+        actual = { agentes: [], reglas: [] };
+        grupos.push(actual);
+      }
+      actual.agentes.push(valor.toLowerCase());
+      leyendoAgentes = true;
+    } else if ((campo === 'allow' || campo === 'disallow') && actual) {
+      leyendoAgentes = false;
+      if (valor) actual.reglas.push({ permitir: campo === 'allow', patron: valor });
+    } else {
+      leyendoAgentes = false;
+    }
+  }
+  const nuestro = grupos.filter((g) => g.agentes.some((a) => agente.toLowerCase().startsWith(a)));
+  const aplicables = nuestro.length ? nuestro : grupos.filter((g) => g.agentes.includes('*'));
+  let mejor: { permitir: boolean; largo: number } | null = null;
+  for (const r of aplicables.flatMap((g) => g.reglas)) {
+    const fin = r.patron.endsWith('$');
+    const cuerpo = (fin ? r.patron.slice(0, -1) : r.patron)
+      .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*/g, '.*');
+    const exp = new RegExp(`^${cuerpo}${fin ? '$' : ''}`);
+    if (!exp.test(ruta)) continue;
+    const largo = r.patron.length;
+    // Gana la regla más larga; a igual largo, la que permite.
+    if (!mejor || largo > mejor.largo || (largo === mejor.largo && r.permitir)) {
+      mejor = { permitir: r.permitir, largo };
+    }
+  }
+  return mejor ? mejor.permitir : true;
+}
+
+// ── Juntar con lo anterior ──
+
+/**
+ * Los boletines de cada fuente leída bien van delante en el orden de su página; los ya vistos
+ * guardan su día. De las fuentes que fallan se queda lo anterior. Como mucho POR_COMUNIDAD.
+ */
+export function fusionar(
+  anterior: Archivo | null,
+  leidos: Map<string, { titulo: string; url: string }[] | null>,
+  hoy: string,
+  fuentes: Fuente[] = FUENTES,
+  paginas: Map<string, string> = new Map(),
+): Archivo {
+  const previos = anterior?.boletines ?? [];
+  const boletines: Boletin[] = [];
+  const estados: EstadoFuente[] = [];
+  for (const f of fuentes) {
+    const antes = previos.filter((b) => b.ccaa === f.ccaa);
+    const estadoAntes = anterior?.fuentes.find((e) => e.ccaa === f.ccaa);
+    const nuevos = leidos.get(f.ccaa);
+    const ok = !!nuevos && nuevos.length > 0;
+    let lista: Boletin[];
+    if (ok) {
+      const dia = new Map(antes.map((b) => [b.url, b.visto]));
+      const leidosAhora = nuevos!.map((b) => ({
+        ccaa: f.ccaa,
+        titulo: b.titulo,
+        url: b.url,
+        visto: dia.get(b.url) ?? hoy,
+      }));
+      // Los que ya no están en la página (cambio de año) se quedan detrás.
+      const urls = new Set(leidosAhora.map((b) => b.url));
+      lista = [...leidosAhora, ...antes.filter((b) => !urls.has(b.url))];
+    } else {
+      lista = antes;
+    }
+    boletines.push(...lista.slice(0, POR_COMUNIDAD));
+    estados.push({
+      ccaa: f.ccaa,
+      nombre: f.nombre,
+      organismo: f.organismo,
+      licencia: f.licencia,
+      pagina: paginas.get(f.ccaa) ?? estadoAntes?.pagina ?? f.pagina(Number(hoy.slice(0, 4))),
+      ok,
+      comprobado: ok ? hoy : (estadoAntes?.comprobado ?? null),
+    });
+  }
+  return { version: 1, generado: hoy, fuentes: estados, boletines };
+}
+
+// ── Descarga ──
+
+async function bajar(url: string): Promise<{ estado: number; cuerpo: string }> {
+  const r = await fetch(url, {
+    headers: { 'User-Agent': AGENTE, Accept: 'text/html,text/plain;q=0.9,*/*;q=0.5' },
+    signal: AbortSignal.timeout(30_000),
+    redirect: 'follow',
+  });
+  return { estado: r.status, cuerpo: r.ok ? await r.text() : '' };
+}
+
+const robotsPorHost = new Map<string, string | null>();
+
+async function puedoLeer(url: string): Promise<'si' | 'no' | 'error'> {
+  const u = new URL(url);
+  if (!robotsPorHost.has(u.host)) {
+    try {
+      const r = await bajar(`${u.origin}/robots.txt`);
+      // Sin robots.txt (4xx), todo permitido; con error del servidor, mejor no leer.
+      robotsPorHost.set(u.host, r.estado < 400 ? r.cuerpo : r.estado < 500 ? '' : null);
+    } catch {
+      robotsPorHost.set(u.host, null);
+    }
+  }
+  const robots = robotsPorHost.get(u.host);
+  if (robots === null || robots === undefined) return 'error';
+  return permitido(robots, u.pathname + u.search) ? 'si' : 'no';
+}
+
+async function leerFuente(
+  f: Fuente,
+  hoy: string,
+): Promise<{ lista: { titulo: string; url: string }[] | null; pagina: string }> {
+  const ano = Number(hoy.slice(0, 4));
+  const anos = f.porAno ? [ano, ano - 1] : [ano];
+  for (const a of anos) {
+    const pagina = f.pagina(a);
+    const puedo = await puedoLeer(pagina);
+    if (puedo !== 'si') {
+      console.log(
+        puedo === 'no'
+          ? `::warning::${f.nombre}: robots.txt no permite leer ${pagina}`
+          : `::warning::${f.nombre}: no se ha podido leer el robots.txt de ${pagina}`,
+      );
+      return { lista: null, pagina };
+    }
+    try {
+      const r = await bajar(pagina);
+      const lista = r.cuerpo ? boletinesDe(f, r.cuerpo, pagina, a) : [];
+      if (lista.length) return { lista, pagina };
+      console.log(`${f.nombre}: sin boletines en ${pagina} (HTTP ${r.estado})`);
+    } catch (e) {
+      console.log(`${f.nombre}: no se ha podido leer ${pagina}: ${(e as Error).message}`);
+    }
+  }
+  console.log(`::warning::${f.nombre}: no se ha encontrado ningún boletín`);
+  return { lista: null, pagina: f.pagina(ano) };
+}
+
+export async function actualizar(anterior: Archivo | null, hoy: string): Promise<Archivo> {
+  const leidos = new Map<string, { titulo: string; url: string }[] | null>();
+  const paginas = new Map<string, string>();
+  for (const f of FUENTES) {
+    const { lista, pagina } = await leerFuente(f, hoy);
+    leidos.set(f.ccaa, lista);
+    paginas.set(f.ccaa, pagina);
+    console.log(`${f.nombre}: ${lista ? lista.length : 'error'}`);
+  }
+  return fusionar(anterior, leidos, hoy, FUENTES, paginas);
+}
+
+export function leerArchivo(ruta: string | undefined): Archivo | null {
+  if (!ruta || !fs.existsSync(ruta)) return null;
+  try {
+    const a = JSON.parse(fs.readFileSync(ruta, 'utf8')) as Archivo;
+    return a?.version === 1 && Array.isArray(a.boletines) ? a : null;
+  } catch {
+    return null;
+  }
+}
+
+// Ejecución directa: node tool/datos/boletines.ts <salida.json> [anteriores.json]
+if (process.argv[1]?.endsWith('boletines.ts')) {
+  const [salida, anteriores] = process.argv.slice(2);
+  if (!salida) {
+    console.error('Uso: node tool/datos/boletines.ts <salida.json> [boletines anteriores.json]');
+    process.exit(1);
+  }
+  const hoy = new Date().toISOString().slice(0, 10);
+  void actualizar(leerArchivo(anteriores), hoy).then((archivo) => {
+    fs.writeFileSync(salida, JSON.stringify(archivo));
+    const bien = archivo.fuentes.filter((f) => f.ok).length;
+    console.log(
+      `Boletines: ${archivo.boletines.length}; fuentes leídas: ${bien}/${archivo.fuentes.length}`,
+    );
+    // Si no se ha podido leer ninguna, algo va mal (red, o han cambiado todas): que avise.
+    if (!bien) process.exit(1);
+  });
+}
