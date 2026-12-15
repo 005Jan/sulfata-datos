@@ -2,7 +2,8 @@
 // donde cada comunidad lista sus boletines y apunta los enlaces nuevos (título, enlace y día en que
 // se vieron). No lee los PDF: la app enseña el título y abre el boletín en su web.
 // Solo se leen páginas que su robots.txt permite (Extremadura y la C. Valenciana no lo permiten).
-// Castilla-La Mancha no da los enlaces a un lector sin navegador (15-12-2026): no está.
+// Castilla-La Mancha no da los enlaces a un lector sin navegador y La Rioja los protege con una
+// comprobación anti-robots (15-12-2026): no están.
 // Uso: node tool/datos/boletines.ts <salida.json> [boletines anteriores.json]
 import fs from 'node:fs';
 
@@ -99,15 +100,14 @@ export const FUENTES: Fuente[] = [
       /\/sites\/sanitatvegetal\/ca\/n\/[^/]+\/?$/.test(url) && texto.length >= 15,
   },
   {
-    ccaa: 'RI',
-    nombre: 'La Rioja',
-    organismo: 'Gobierno de La Rioja',
+    ccaa: 'CT',
+    nombre: 'Catalunya',
+    organismo: 'Generalitat de Catalunya, Servei de Sanitat Vegetal (Ruralcat)',
     licencia: null,
-    pagina: (ano) =>
-      `https://www.larioja.org/agricultura/es/publicaciones/boletin-avisos-fitosanitarios-${ano}`,
-    porAno: true,
-    enlace: (url, texto) => /images\?idMmedia=\d+/.test(url) && /^n[º°o]\s*\d+/i.test(texto),
-    titulo: (t, ano) => `Boletín ${t.replace(/\s+/g, ' ')} de ${ano}`,
+    pagina: () => 'https://ruralcat.gencat.cat/avisos.fitosanitaris',
+    // El butlletí mensual y l'avís de cada estació (alguns es tornen a publicar amb el mateix enllaç).
+    enlace: (url, texto) => /ruralcat\.gencat\.cat\/documents\//.test(url) && texto.length >= 4,
+    titulo: (t) => (/butllet[ií]/i.test(t) ? t : `Estació d’avisos: ${t}`),
   },
 ];
 
