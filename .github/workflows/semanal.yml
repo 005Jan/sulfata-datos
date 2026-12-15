@@ -37,6 +37,19 @@ jobs:
       - name: Convertir a SQLite
         run: node tool/datos/convertir.ts mapa.json sulfata.db
 
+      - name: Novedades (comparar con la última base publicada)
+        # Altas, bajas y cambios frente a la última Release, más los de las 8 semanas anteriores.
+        # Si aún no hay ninguna publicada (404), la tabla queda vacía.
+        shell: bash
+        run: |
+          URL="https://github.com/${{ github.repository }}/releases/latest/download/sulfata.db.gz"
+          if curl -fsSL -o anterior.db.gz "$URL"; then
+            gunzip -f anterior.db.gz
+            node tool/datos/novedades.ts sulfata.db anterior.db
+          else
+            node tool/datos/novedades.ts sulfata.db
+          fi
+
       - name: Comprimir
         run: gzip -9 -k sulfata.db
 
