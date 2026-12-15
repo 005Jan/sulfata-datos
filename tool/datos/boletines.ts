@@ -2,6 +2,7 @@
 // donde cada comunidad lista sus boletines y apunta los enlaces nuevos (título, enlace y día en que
 // se vieron). No lee los PDF: la app enseña el título y abre el boletín en su web.
 // Solo se leen páginas que su robots.txt permite (Extremadura y la C. Valenciana no lo permiten).
+// Castilla-La Mancha no da los enlaces a un lector sin navegador (15-12-2026): no está.
 // Uso: node tool/datos/boletines.ts <salida.json> [boletines anteriores.json]
 import fs from 'node:fs';
 
@@ -24,7 +25,38 @@ export type Fuente = {
   enlace: (url: string, texto: string) => boolean;
   /** Título limpio a partir del texto del enlace. */
   titulo?: (texto: string, ano: number) => string;
+  /** Si la página no los pone del más nuevo al más viejo: clave para ordenar (mayor, antes). */
+  orden?: (titulo: string) => string;
 };
+
+const MESES = [
+  'enero',
+  'febrero',
+  'marzo',
+  'abril',
+  'mayo',
+  'junio',
+  'julio',
+  'agosto',
+  'septiembre',
+  'octubre',
+  'noviembre',
+  'diciembre',
+];
+
+/** «… del día 20 de octubre de 2026 …» → «2026-10-20»; «… Noviembre-diciembre 2026» → «2026-11-00». */
+export function fechaEnTitulo(titulo: string): string {
+  const t = titulo.toLowerCase();
+  const dia = /(\d{1,2}) de ([a-z]+) de (\d{4})/.exec(t);
+  if (dia && MESES.includes(dia[2])) {
+    return `${dia[3]}-${String(MESES.indexOf(dia[2]) + 1).padStart(2, '0')}-${dia[1].padStart(2, '0')}`;
+  }
+  const mes = /\b([a-z]+)(?:-[a-z]+)? (?:de )?(\d{4})/.exec(t);
+  if (mes && MESES.includes(mes[1])) {
+    return `${mes[2]}-${String(MESES.indexOf(mes[1]) + 1).padStart(2, '0')}-00`;
+  }
+  return '';
+}
 
 const sinTamano = (t: string) =>
   t
@@ -53,6 +85,8 @@ export const FUENTES: Fuente[] = [
     pagina: () => 'https://www.aragon.es/-/boletin-fitosanitario-de-avisos-e-informaciones',
     enlace: (_url, texto) => /^(Bolet[ií]n n[uú]mero|Aviso)\s+\d+/i.test(texto),
     titulo: sinTamano,
+    // La página pone primero los boletines y después los avisos.
+    orden: fechaEnTitulo,
   },
   {
     ccaa: 'IB',
@@ -63,16 +97,6 @@ export const FUENTES: Fuente[] = [
     porAno: true,
     enlace: (url, texto) =>
       /\/sites\/sanitatvegetal\/ca\/n\/[^/]+\/?$/.test(url) && texto.length >= 15,
-  },
-  {
-    ccaa: 'CM',
-    nombre: 'Castilla-La Mancha',
-    organismo: 'Junta de Comunidades de Castilla-La Mancha',
-    licencia: null,
-    pagina: () =>
-      'https://agricultura.castillalamancha.es/actuaciones/boletin-fitosanitario-de-avisos',
-    enlace: (url) => /\/sites\/default\/files\/.*bolet.*\.pdf$/i.test(decodeURIComponent(url)),
-    titulo: (t) => sinTamano(t).replace(/^BOLETIN/i, 'Boletín'),
   },
   {
     ccaa: 'RI',
@@ -157,7 +181,7 @@ export function texto(html: string): string {
 
 /** Enlaces de la página en su orden (el más nuevo arriba en todas las fuentes), sin repetir. */
 export function enlaces(html: string, base: string): { url: string; texto: string }[] {
-  const vistos = new Set<string>();
+  const vistos = new Map<string, { url: string; texto: string }>();
   const lista: { url: string; texto: string }[] = [];
   for (const m of html.matchAll(/<a\b[^>]*?\bhref\s*=\s*(["'])(.*?)\1[^>]*>([\s\S]*?)<\/a>/gi)) {
     const href = texto(m[2]);
@@ -168,9 +192,16 @@ export function enlaces(html: string, base: string): { url: string; texto: strin
     } catch {
       continue;
     }
-    if (vistos.has(url)) continue;
-    vistos.add(url);
-    lista.push({ url, texto: texto(m[3]) });
+    const t = texto(m[3]);
+    const ya = vistos.get(url);
+    // El mismo enlace en la imagen (sin texto) y en el título: vale el que tiene texto.
+    if (ya) {
+      if (!ya.texto && t) ya.texto = t;
+      continue;
+    }
+    const e = { url, texto: t };
+    vistos.set(url, e);
+    lista.push(e);
   }
   return lista;
 }
@@ -181,10 +212,17 @@ export function boletinesDe(
   base: string,
   ano: number,
 ): { titulo: string; url: string }[] {
-  return enlaces(html, base)
+  const lista = enlaces(html, base)
     .filter((e) => fuente.enlace(e.url, e.texto))
     .map((e) => ({ url: e.url, titulo: fuente.titulo ? fuente.titulo(e.texto, ano) : e.texto }))
     .filter((b) => b.titulo);
+  const orden = fuente.orden;
+  if (!orden) return lista;
+  // sort es estable: a igual clave, el orden de la página.
+  return lista
+    .map((b, i) => ({ b, i, k: orden(b.titulo) }))
+    .sort((x, y) => (x.k === y.k ? x.i - y.i : x.k < y.k ? 1 : -1))
+    .map((x) => x.b);
 }
 
 // ── robots.txt ──
@@ -292,7 +330,7 @@ async function bajar(url: string): Promise<{ estado: number; cuerpo: string }> {
     signal: AbortSignal.timeout(30_000),
     redirect: 'follow',
   });
-  return { estado: r.status, cuerpo: r.ok ? await r.text() : '' };
+  return { estado: r.status, cuerpo: await r.text() };
 }
 
 const robotsPorHost = new Map<string, string | null>();
@@ -318,7 +356,9 @@ async function leerFuente(
   hoy: string,
 ): Promise<{ lista: { titulo: string; url: string }[] | null; pagina: string }> {
   const ano = Number(hoy.slice(0, 4));
-  const anos = f.porAno ? [ano, ano - 1] : [ano];
+  // La página del año anterior, solo en enero (la del año nuevo puede no existir todavía): si no,
+  // se enseñarían boletines viejos como los últimos.
+  const anos = f.porAno && hoy.slice(5, 7) === '01' ? [ano, ano - 1] : [ano];
   for (const a of anos) {
     const pagina = f.pagina(a);
     const puedo = await puedoLeer(pagina);
@@ -332,11 +372,12 @@ async function leerFuente(
     }
     try {
       const r = await bajar(pagina);
-      const lista = r.cuerpo ? boletinesDe(f, r.cuerpo, pagina, a) : [];
+      const lista = r.estado < 400 ? boletinesDe(f, r.cuerpo, pagina, a) : [];
       // Para arreglar una fuente que ha cambiado: BOLETINES_DEPURAR=1 enseña lo que se ha leído.
       if (process.env.BOLETINES_DEPURAR) {
         for (const b of lista.slice(0, 5)) console.log(`  ✓ ${b.titulo} | ${b.url}`);
-        if (!lista.length) {
+        if (r.estado >= 400) console.log(`  HTTP ${r.estado}: ${r.cuerpo.slice(0, 400)}`);
+        else if (!lista.length) {
           for (const e of enlaces(r.cuerpo, pagina).slice(0, 120)) {
             console.log(`  · ${e.texto.slice(0, 80)} | ${e.url}`);
           }
