@@ -7,6 +7,10 @@ on:
   schedule:
     - cron: '30 6 * * *'
   workflow_dispatch:
+  # Prueba en la rama: lee las páginas y deja el resultado como artefacto, sin publicar.
+  push:
+    branches: [claude/project-thread-umb01a]
+    paths: [tool/datos/boletines.ts, .github/workflows/boletines.yml]
 
 permissions:
   contents: write
@@ -32,7 +36,14 @@ jobs:
           curl -fsSL -o anteriores.json "$URL" || echo "Sin boletines anteriores"
           node tool/datos/boletines.ts boletines.json anteriores.json
 
+      - name: Guardar el resultado
+        uses: actions/upload-artifact@v4
+        with:
+          name: boletines
+          path: boletines.json
+
       - name: Publicar
+        if: github.event_name != 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
