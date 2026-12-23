@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
   # Prueba en la rama: lee las páginas y deja el resultado como artefacto, sin publicar.
   push:
-    branches: [claude/project-thread-umb01a]
+    branches: ['claude/**']
     paths: [tool/datos/boletines.ts, .github/workflows/boletines.yml]
 
 permissions:
