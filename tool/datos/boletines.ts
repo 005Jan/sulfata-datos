@@ -575,8 +575,16 @@ if (process.argv[1]?.endsWith('boletines.ts')) {
     process.exit(1);
   }
   const hoy = new Date().toISOString().slice(0, 10);
-  void actualizar(leerArchivo(anteriores), hoy).then((archivo) => {
+  const anterior = leerArchivo(anteriores);
+  void actualizar(anterior, hoy).then((archivo) => {
     fs.writeFileSync(salida, JSON.stringify(archivo));
+    // Lo que se publicaría; ★, lo que la app enseñaría (y avisaría) como nuevo.
+    if (process.env.BOLETINES_DEPURAR) {
+      const ya = new Set(anterior?.boletines.map((b) => b.url));
+      for (const b of archivo.boletines) {
+        console.log(`  ${ya.has(b.url) ? ' ' : '★'} ${b.ccaa} ${b.visto} ${b.titulo} | ${b.url}`);
+      }
+    }
     const bien = archivo.fuentes.filter((f) => f.ok).length;
     console.log(
       `Boletines: ${archivo.boletines.length}; fuentes leídas: ${bien}/${archivo.fuentes.length}`,
