@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: write
+  actions: read # para recuperar la copia de una ejecución anterior
 
 concurrency: boletines
 
@@ -34,7 +35,21 @@ jobs:
         shell: bash
         run: |
           URL="https://github.com/${{ github.repository }}/releases/download/boletines/boletines.json"
-          curl -fsSL -o anteriores.json "$URL" || echo "Sin boletines anteriores"
+          if ! curl -fsSL --retry 3 --retry-all-errors -o anteriores.json "$URL"; then
+            # Si falta el fichero publicado (31-12-2026: GitHub lo borró y no aceptó el nuevo), se
+            # parte de la última copia de main. Sin ella se perderían los días de cada aviso y las
+            # marcas de los renovados, y la app los enseñaría otra vez como nuevos.
+            rm -f anteriores.json
+            ID=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=boletines&per_page=100" \
+              --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "main")] | sort_by(.created_at) | last | .id // empty')
+            if [ -n "$ID" ]; then
+              gh api "repos/${{ github.repository }}/actions/artifacts/$ID/zip" > copia.zip
+              unzip -p copia.zip boletines.json > anteriores.json
+              echo "::warning::Faltaba boletines.json en la Release: recuperada la copia $ID"
+            else
+              echo "Sin boletines anteriores"
+            fi
+          fi
           node tool/datos/boletines.ts boletines.json anteriores.json
 
       - name: Guardar el resultado
@@ -52,4 +67,11 @@ jobs:
             gh release create boletines --prerelease --latest=false --title "Boletines de avisos" \
               --notes "Enlaces a los boletines oficiales de avisos fitosanitarios de varias comunidades autónomas, comprobados cada día. Solo títulos y enlaces; cada boletín es de quien lo publica. No afiliado a ninguna administración."
           fi
-          gh release upload boletines boletines.json --clobber
+          # --clobber borra el fichero antes de subir el nuevo: si falla a medias, la app se queda sin
+          # avisos. Por eso se reintenta.
+          for i in 1 2 3 4 5; do
+            gh release upload boletines boletines.json --clobber && exit 0
+            echo "Intento $i fallido"
+            sleep $((i * 15))
+          done
+          exit 1
